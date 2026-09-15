@@ -3,6 +3,7 @@ import aiLogsRouter from "./ai-logs.js";
 import authRouter from "./auth.js";
 import calendarRouter from "./calendar.js";
 import callsRouter from "./calls.js";
+import cdaoRouter from "./cdao.js";
 import entitiesRouter from "./entities/index.js";
 import eventsRouter from "./events.js";
 import filesRouter from "./files.js";
@@ -22,6 +23,9 @@ export function registerRoutes(app: Express): void {
 
   app.use("/api", healthRouter);
   app.use("/api/auth", authRouter);
+  // CDAO read-only API: own API-key auth and answers everything under its prefix,
+  // so it is mounted before the JWT-protected routers.
+  app.use("/api/cdao/v1", cdaoRouter);
   app.use("/api", leadsSearchRouter);
   app.use("/api", leadsCreateEventRouter);
   app.use("/api", onboardingRouter);
