@@ -12,12 +12,14 @@ import { getClient } from "../services/cdao/clients.js";
 import { getCompany, listCompanies } from "../services/cdao/companies.js";
 import { getEvent, listEvents } from "../services/cdao/events.js";
 import { getLead, listLeads } from "../services/cdao/leads.js";
+import { addLeadActivity, updateLead } from "../services/cdao/leadWrites.js";
 import { getPipeline } from "../services/cdao/pipeline.js";
 
 /**
- * Read-only API for the Mangia DC CDAO gateway, mounted at /api/cdao/v1.
+ * API for the Mangia DC CDAO gateway, mounted at /api/cdao/v1.
  * - Authenticated only by the dedicated CDAO API key, never a user session.
- * - GET only: every other method is rejected with 405 before authentication.
+ * - Read-only except two lead writes (PATCH /leads/:id, POST /leads/:id/activities);
+ *   every other method and path is rejected with 405 before authentication.
  * - Self-contained: unknown paths and errors are answered here, so requests
  *   never fall through to JWT routers and database errors never reach the caller.
  */
@@ -25,13 +27,22 @@ const router = Router();
 
 router.use(rateLimit({ windowMs: 60_000, max: 120, name: "cdao" }));
 
+const LEAD_WRITE_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
+  { method: "PATCH", path: /^\/leads\/[^/]+\/?$/ },
+  { method: "POST", path: /^\/leads\/[^/]+\/activities\/?$/ },
+];
+
 router.use((req, res, next) => {
-  if (req.method === "GET" || req.method === "HEAD") {
+  const isRead = req.method === "GET" || req.method === "HEAD";
+  const isLeadWrite = LEAD_WRITE_ROUTES.some(
+    (route) => route.method === req.method && route.path.test(req.path)
+  );
+  if (isRead || isLeadWrite) {
     next();
     return;
   }
-  res.setHeader("Allow", "GET, HEAD");
-  res.status(405).json({ error: "Method not allowed: the CDAO API is read-only" });
+  res.setHeader("Allow", "GET, HEAD, PATCH, POST");
+  res.status(405).json({ error: "Method not allowed on this CDAO API path" });
 });
 
 router.use(requireCdaoApiKey);
@@ -52,6 +63,13 @@ router.get("/events", handle((req) => listEvents(req.query)));
 router.get("/events/:eventId", handle((req) => getEvent(req.params.eventId)));
 router.get("/clients/:clientId", handle((req) => getClient(req.params.clientId)));
 router.get("/pipeline", handle((req) => getPipeline(req.query)));
+
+router.patch("/leads/:leadId", handle((req) => updateLead(req.params.leadId, req.body)));
+router.post("/leads/:leadId/activities", (req, res, next) => {
+  addLeadActivity(req.params.leadId, req.body).then((body) => {
+    res.status(201).json(body);
+  }, next);
+});
 
 router.use((_req: Request, res: Response) => {
   res.status(404).json({ error: "Not found" });

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Smoke test for the read-only CDAO API (/api/cdao/v1).
+# Smoke test for the CDAO API (/api/cdao/v1): read-only except two lead writes.
+#
+# Requests that change data only run when CDAO_SMOKE_ALLOW_WRITES=1. Never set it
+# against production: use a throwaway copy of the database.
 #
 #   CDAO_BASE_URL=http://127.0.0.1:5001 \
 #   CDAO_API_KEY_FILE=/root/cdao-work/staging-cdao-key \
@@ -31,6 +34,13 @@ FAIL=0
 # call METHOD URL [HEADER_FILE] -> prints the HTTP status; body is saved to $BODY
 call() {
   local args=(-s -o "$BODY" -w '%{http_code}' --max-time 20 -X "$1")
+  if [ -n "${3:-}" ]; then args+=(-H "@$3"); fi
+  curl "${args[@]}" "$2"
+}
+
+# callj METHOD URL HEADER_FILE JSON -> like call, with a JSON request body
+callj() {
+  local args=(-s -o "$BODY" -w '%{http_code}' --max-time 20 -X "$1" -H "Content-Type: application/json" --data "$4")
   if [ -n "${3:-}" ]; then args+=(-H "@$3"); fi
   curl "${args[@]}" "$2"
 }
@@ -87,12 +97,25 @@ check "wrong key -> 401" 401 "$(call GET "$API/leads" "$WORK/wrong.hdr")"
 check "user-session-style JWT -> 401" 401 "$(call GET "$API/leads" "$WORK/jwt.hdr")"
 check "CDAO key cannot use the CRM CRUD API (/api/leads) -> 401" 401 "$(call GET "$BASE/api/leads" "$KEY")"
 
-echo "== Read-only =="
+echo "== Method restrictions =="
 for method in POST PUT PATCH DELETE; do
   check "$method /leads with valid key -> 405" 405 "$(call "$method" "$API/leads" "$KEY")"
 done
-check "PATCH /leads/:id (gateway Phase 2 route) -> 405" 405 "$(call PATCH "$API/leads/$NIL_UUID" "$KEY")"
-check "POST /leads/:id/activities (gateway Phase 2 route) -> 405" 405 "$(call POST "$API/leads/$NIL_UUID/activities" "$KEY")"
+check "DELETE /leads/:id -> 405" 405 "$(call DELETE "$API/leads/$NIL_UUID" "$KEY")"
+check "PUT /leads/:id -> 405" 405 "$(call PUT "$API/leads/$NIL_UUID" "$KEY")"
+check "PATCH /events/:id -> 405" 405 "$(call PATCH "$API/events/$NIL_UUID" "$KEY")"
+check "POST /leads/:id/activities without key -> 401" 401 "$(callj POST "$API/leads/$NIL_UUID/activities" "" '{"type":"note"}')"
+check "PATCH /leads/:id with wrong key -> 401" 401 "$(callj PATCH "$API/leads/$NIL_UUID" "$WORK/wrong.hdr" '{"status":"New Inquiry"}')"
+
+echo "== Lead writes: rejected before anything is written =="
+check "PATCH lead without a body -> 400" 400 "$(call PATCH "$API/leads/$NIL_UUID" "$KEY")"
+check "PATCH lead with unsupported field -> 400" 400 "$(callj PATCH "$API/leads/$NIL_UUID" "$KEY" '{"notes":"x"}')"
+check "PATCH lead with bad assigned_owner -> 400" 400 "$(callj PATCH "$API/leads/$NIL_UUID" "$KEY" '{"assigned_owner":"nope"}')"
+check "PATCH unknown lead -> 404" 404 "$(callj PATCH "$API/leads/$NIL_UUID" "$KEY" '{"next_action":"call back"}')"
+check "POST activity without a type -> 400" 400 "$(callj POST "$API/leads/$NIL_UUID/activities" "$KEY" '{"note":"x"}')"
+check "POST activity with unsupported field -> 400" 400 "$(callj POST "$API/leads/$NIL_UUID/activities" "$KEY" '{"type":"note","stage":"x"}')"
+check "POST activity with bad occurred_at -> 400" 400 "$(callj POST "$API/leads/$NIL_UUID/activities" "$KEY" '{"type":"note","occurred_at":"yesterday"}')"
+check "POST activity on unknown lead -> 404" 404 "$(callj POST "$API/leads/$NIL_UUID/activities" "$KEY" '{"type":"note"}')"
 
 echo "== Companies =="
 check "list companies" 200 "$(call GET "$API/companies" "$KEY")" \
@@ -166,6 +189,20 @@ check "pipeline totals are consistent" 200 "$(call GET "$API/pipeline" "$KEY")" 
 check "pipeline with date range" 200 "$(call GET "$API/pipeline?start=2026-01-01&end=2026-06-30" "$KEY")" \
   "d['data']['range']['end_exclusive'].startswith('2026-07-01')"
 check "pipeline bad date -> 400" 400 "$(call GET "$API/pipeline?start=01/01/2026" "$KEY")"
+
+if [ "${CDAO_SMOKE_ALLOW_WRITES:-}" = "1" ]; then
+  echo "== Lead writes: changes data (throwaway database only) =="
+  call GET "$API/leads/$LEAD_ID" "$KEY" > /dev/null
+  LEAD_STAGE="$(get "d['data']['stage']")"
+  check "PATCH lead with unknown status -> 400" 400 "$(callj PATCH "$API/leads/$LEAD_ID" "$KEY" '{"status":"No Such Stage"}')"
+  check "PATCH lead with unknown owner -> 400" 400 "$(callj PATCH "$API/leads/$LEAD_ID" "$KEY" '{"assigned_owner":"'"$NIL_UUID"'"}')"
+  check "PATCH lead status to its current stage" 200 "$(callj PATCH "$API/leads/$LEAD_ID" "$KEY" '{"status":"'"$LEAD_STAGE"'","next_action":"smoke test"}')" \
+    "d['data']['id'] == '$LEAD_ID' and d['data']['stage'] == '$LEAD_STAGE'"
+  check "POST lead activity" 201 "$(callj POST "$API/leads/$LEAD_ID/activities" "$KEY" '{"type":"call","note":"smoke test","occurred_at":"2026-01-02T10:00:00Z"}')" \
+    "d['data']['lead_id'] == '$LEAD_ID' and d['data']['type'] == 'call' and d['data']['occurred_at'].startswith('2026-01-02T10:00:00')"
+else
+  echo "(lead writes that change data skipped: set CDAO_SMOKE_ALLOW_WRITES=1 on a throwaway database)"
+fi
 
 echo "== Routing and CRM regression =="
 check "unknown CDAO path -> 404 JSON" 404 "$(call GET "$API/nope" "$KEY")" "'error' in d"
