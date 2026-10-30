@@ -20,6 +20,10 @@ import {
   openSection,
   wrapSheet,
 } from './shared.js';
+import {
+  buildHostScriptVars,
+  hostScriptSectionHtml,
+} from './hostScript.js';
 
 function ordersHtml(stops) {
   const list = asArray(stops);
@@ -37,6 +41,43 @@ function ordersHtml(stops) {
         .map((line) => `<li>${esc(formatOrderLine(line, guests))}</li>`)
         .join('');
       const drink = stop.drink_option || stop.drinkOption;
+      const fulfillmentType =
+        stop.fulfillment_type || stop.fulfillmentType || '';
+      const fulfillmentTime =
+        stop.fulfillment_time || stop.fulfillmentTime || '';
+      const fulfillmentContact =
+        stop.fulfillment_contact || stop.fulfillmentContact || '';
+      const fulfillmentAddress =
+        stop.fulfillment_address || stop.fulfillmentAddress || '';
+      const fulfillmentBits = [];
+      if (fulfillmentType) {
+        fulfillmentBits.push(
+          `<p style="margin:0 0 2px;font-size:12px;"><strong>Fulfillment:</strong> ${esc(
+            fulfillmentType
+          )}</p>`
+        );
+      }
+      if (fulfillmentTime) {
+        fulfillmentBits.push(
+          `<p style="margin:0 0 2px;font-size:12px;"><strong>Time:</strong> ${esc(
+            fulfillmentTime
+          )}</p>`
+        );
+      }
+      if (fulfillmentContact) {
+        fulfillmentBits.push(
+          `<p style="margin:0 0 2px;font-size:12px;"><strong>Who is Picking Up?:</strong> ${esc(
+            fulfillmentContact
+          )}</p>`
+        );
+      }
+      if (fulfillmentAddress) {
+        fulfillmentBits.push(
+          `<p style="margin:0 0 2px;font-size:12px;"><strong>Address:</strong> ${esc(
+            fulfillmentAddress
+          )}</p>`
+        );
+      }
       return `<div style="margin:0 0 14px;">
         <p style="margin:0 0 2px;font-size:14px;font-family:Georgia,'Times New Roman',serif;color:#134f5c;">
           ${esc(stop.name || '')} — ${esc(time)}
@@ -49,7 +90,14 @@ function ordersHtml(stops) {
         </ul>
         ${
           drink
-            ? `<p style="margin:0;font-size:12px;">Alcohol option — ${esc(drink)}</p>`
+            ? `<p style="margin:0 0 6px;font-size:12px;">Alcohol option — ${esc(drink)}</p>`
+            : ''
+        }
+        ${
+          fulfillmentBits.length
+            ? `<div style="margin:6px 0 0;padding:6px 0 0;border-top:1px solid #e8e0d4;">${fulfillmentBits.join(
+                ''
+              )}</div>`
             : ''
         }
       </div>`;
@@ -109,6 +157,21 @@ export function buildFoodTourBeoHtml(input) {
   const logoSrc = input?.logoSrc || '/mangiadc-logo.png';
   const printDate = formatDate(new Date().toISOString());
   const stops = asArray(input?.eateryStops);
+  const instructor = asRecord(input?.instructor);
+  const hostTemplate =
+    asRecord(input?.hostScriptTemplate).body ||
+    asRecord(input?.host_script_template).body ||
+    '';
+  const scriptHtml = hostScriptSectionHtml(
+    hostTemplate,
+    buildHostScriptVars({
+      event: core.event,
+      instructor,
+      client: input?.client,
+      runOfShow: core.ros,
+    }),
+    { missingInstructor: !instructor.name }
+  );
 
   const detailBits = [];
   if (core.ros.notes) detailBits.push(core.ros.notes);
@@ -146,6 +209,7 @@ export function buildFoodTourBeoHtml(input) {
         ? openSection('Inventory', inventoryChecklistHtml(input.inventory))
         : ''
     }
+    ${openSection('Instructor Bio / Script', scriptHtml, { keep: true })}
     ${openSection('Attendees', attendeeTable(core.participationUrl, input?.attendees))}
     ${approvalsBlock()}
   `;
