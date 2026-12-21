@@ -1,6 +1,12 @@
 import { and, eq, ne } from "drizzle-orm";
 import { getDb } from "../../db/index.js";
-import { activityLogs, events, tasks } from "../../db/schema/index.js";
+import {
+  activityLogs,
+  clients,
+  events,
+  leads,
+  tasks,
+} from "../../db/schema/index.js";
 import { AppError } from "../../lib/errors.js";
 import type { AuthUser } from "../auth/authService.js";
 import { toApiRecord } from "../entities/serialize.js";
@@ -14,6 +20,12 @@ import { sendDepositNotifyEmail } from "./depositNotifyEmail.js";
 import { generateEventWorkflow, reconcileEventWorkflowTasks } from "./generateWorkflow.js";
 import { listActiveHouseVenueNames } from "./venuesService.js";
 import { syncLeadEventVenue } from "./syncLeadEventVenue.js";
+import {
+  applyEventDateTimeToLead,
+  parseEventDateInput,
+} from "./syncLeadEventDateTime.js";
+import { etYmd } from "../dates/easternTime.js";
+import { rescheduleWorkflowTasks } from "./rescheduleWorkflowTasks.js";
 
 function requireDb() {
   const db = getDb();
@@ -31,7 +43,7 @@ function clampHeadcount(n: unknown): number | null {
 
 function resolveVenue(payload: DepositIntakePayload): string | null {
   if (payload.venueMode === "go_to_them") {
-    return (payload.venueOther || payload.venue || "Client venue (go to them)").trim();
+    return (payload.venueOther || payload.venue || "Client Venue").trim();
   }
   if (payload.venue === "Other") {
     return (payload.venueOther || "Other").trim();
@@ -67,15 +79,6 @@ function validatePayload(
         `Cheeseboard requires a minimum of ${CHEESEBOARD_MIN_UNITS} units`,
         400
       );
-    }
-  }
-
-  if (payload.participationListType != null) {
-    if (
-      payload.participationListType !== "sheets" &&
-      payload.participationListType !== "forms"
-    ) {
-      throw new AppError("participationListType must be sheets or forms", 400);
     }
   }
 
@@ -152,16 +155,28 @@ export async function completeDepositIntake(
     allowDeposit && payload.depositAmount != null
       ? Number(payload.depositAmount)
       : undefined;
+  const depositNumber =
+    allowDeposit && payload.depositNumber !== undefined
+      ? String(payload.depositNumber || "").trim() || null
+      : undefined;
+  const depositPaymentUrl =
+    allowDeposit && payload.depositPaymentUrl !== undefined
+      ? String(payload.depositPaymentUrl || "").trim() || null
+      : undefined;
 
   const now = new Date();
-  const eventDate = payload.eventDate
-    ? new Date(payload.eventDate)
-    : event.eventDate;
+  const prevYmd = event.eventDate ? etYmd(new Date(event.eventDate)) : null;
+  const parsedEventDate = payload.eventDate
+    ? parseEventDateInput(payload.eventDate)
+    : null;
+  const eventDate = parsedEventDate || event.eventDate;
+  const nextStartTime =
+    payload.startTime?.trim() || event.startTime || null;
 
   const [updated] = await db
     .update(events)
     .set({
-      startTime: payload.startTime?.trim() || event.startTime || null,
+      startTime: nextStartTime,
       eventDate,
       pocName: payload.pocName?.trim() || event.pocName,
       pocEmail: payload.pocEmail?.trim() || event.pocEmail,
@@ -185,12 +200,13 @@ export async function completeDepositIntake(
       transportationDetails: transportDetails,
       venueMode: payload.venueMode,
       venue,
+      venueAddress: payload.venueAddress?.trim() || null,
       venueRestrictions: payload.venueRestrictions?.trim() || null,
-      participationListUrl: payload.participationListUrl?.trim() || null,
-      participationListType: payload.participationListType || null,
       ...(depositAmount !== undefined && !Number.isNaN(depositAmount)
         ? { depositAmount }
         : {}),
+      ...(depositNumber !== undefined ? { depositNumber } : {}),
+      ...(depositPaymentUrl !== undefined ? { depositPaymentUrl } : {}),
       ...(isUpdate
         ? {}
         : { depositIntakeCompletedAt: now, stage: "Planning" as const }),
@@ -207,6 +223,7 @@ export async function completeDepositIntake(
       leadId: updated.leadId,
       venue: updated.venue,
       venueMode: updated.venueMode,
+      venueAddress: updated.venueAddress,
       skipEvent: true,
     });
   } catch (syncErr) {
@@ -214,6 +231,39 @@ export async function completeDepositIntake(
       "[completeDepositIntake] syncLeadEventVenue failed:",
       syncErr instanceof Error ? syncErr.message : syncErr
     );
+  }
+
+  const linkedLeadId = updated.leadId || updated.sourceLeadId || null;
+  if (linkedLeadId && updated.eventDate) {
+    try {
+      await applyEventDateTimeToLead(
+        linkedLeadId,
+        {
+          eventDate: updated.eventDate,
+          startTime: updated.startTime,
+        },
+        { user, eventId }
+      );
+    } catch (dtErr) {
+      console.warn(
+        "[completeDepositIntake] applyEventDateTimeToLead failed:",
+        dtErr instanceof Error ? dtErr.message : dtErr
+      );
+    }
+  }
+
+  const nextYmd = updated.eventDate
+    ? etYmd(new Date(updated.eventDate))
+    : null;
+  if (prevYmd && nextYmd && prevYmd !== nextYmd) {
+    try {
+      await rescheduleWorkflowTasks(eventId);
+    } catch (rsErr) {
+      console.warn(
+        "[completeDepositIntake] rescheduleWorkflowTasks failed:",
+        rsErr instanceof Error ? rsErr.message : rsErr
+      );
+    }
   }
 
   // Instantiate workflow if not already generated; otherwise reconcile new conditionals
@@ -341,15 +391,27 @@ export async function getDepositIntakeState(
   user?: AuthUser | null
 ) {
   const db = requireDb();
-  const [event] = await db
-    .select()
+  const [row] = await db
+    .select({
+      event: events,
+      leadCompany: leads.company,
+      clientCompany: clients.company,
+    })
     .from(events)
+    .leftJoin(leads, eq(events.leadId, leads.id))
+    .leftJoin(clients, eq(events.clientId, clients.id))
     .where(eq(events.id, eventId))
     .limit(1);
-  if (!event) throw new AppError("Event not found", 404);
+  if (!row?.event) throw new AppError("Event not found", 404);
+
+  const event = row.event;
+  const companyName = row.clientCompany || row.leadCompany || null;
 
   const record = redactDepositFields(
-    toApiRecord(event as Record<string, unknown>),
+    {
+      ...toApiRecord(event as Record<string, unknown>),
+      company_name: companyName,
+    },
     user
   );
 

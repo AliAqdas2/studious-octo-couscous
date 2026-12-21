@@ -100,6 +100,19 @@ export function artifactsComplete(event) {
 }
 
 /**
+ * Site Visit (CRM-18): N/A complete for Our Venue; for Client Venue need date or notes.
+ * @param {unknown} event
+ */
+export function siteVisitComplete(event) {
+  const e = event && typeof event === 'object' ? event : {};
+  const mode = String(e.venue_mode || e.venueMode || '').trim();
+  if (mode !== 'go_to_them') return true;
+  const date = e.site_visit_date || e.siteVisitDate;
+  const notes = String(e.site_visit_notes || e.siteVisitNotes || '').trim();
+  return Boolean(date) || Boolean(notes);
+}
+
+/**
  * Inventory panel: checklist has at least one row.
  * @param {{ hasInventory?: boolean }} [opts]
  */
@@ -126,7 +139,7 @@ export function attendeesComplete(event, opts = {}) {
 }
 
 /**
- * Post-event: staff hours captured and/or thank-you sent.
+ * Post-event: staff hours and/or photos captured (outreach emails are Client Comm).
  * @param {unknown} event
  */
 export function postEventComplete(event) {
@@ -135,9 +148,13 @@ export function postEventComplete(event) {
   const hours = String(
     e.staff_hours_notes || e.staffHoursNotes || ''
   ).trim();
-  const thankYouSent = Boolean(pe.thankYouSent || e.followup_email_sent || e.followupEmailSent);
-  const thankYouVariant = String(pe.thankYouVariant || '').trim();
-  return Boolean(hours) || thankYouSent || Boolean(thankYouVariant);
+  const photos = Boolean(
+    e.photos_uploaded ||
+      e.photosUploaded ||
+      pe.photosUploaded ||
+      pe.photos_uploaded
+  );
+  return Boolean(hours) || photos;
 }
 
 /**
@@ -165,6 +182,8 @@ export function isOpsPanelComplete(panelId, event, opts = {}) {
       return beoSaved(event);
     case 'artifacts':
       return artifactsComplete(event);
+    case 'site_visit':
+      return siteVisitComplete(event);
     case 'food_tour_stops':
       return foodTourStopsComplete(opts);
     case 'attendees':

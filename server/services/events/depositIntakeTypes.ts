@@ -53,6 +53,13 @@ export const CHEESEBOARD_MIN_UNITS = 25;
 /** Dave, Zach, Monica only (meeting). Match email local-part or full_name. */
 export const DEPOSIT_VIEWER_NAMES = ["dave", "zach", "monica"] as const;
 
+/** Primary allowlist — real Mangia mailboxes for Dave / Monica / Zach. */
+export const DEPOSIT_VIEWER_EMAILS = [
+  "info@mangiadc.com",
+  "admin2@mangiadc.com",
+  "operations@mangiadc.com",
+] as const;
+
 export interface CharcuterieSelection {
   style: "boards" | "platters" | null;
   amount?: number | null;
@@ -120,13 +127,17 @@ export interface DepositIntakePayload {
   venueMode: "go_to_them" | "house_venue";
   venue?: string | null;
   venueOther?: string | null;
+  /** Optional full address for custom / go-to-them locations (CRM-09). */
+  venueAddress?: string | null;
   venueRestrictions?: string | null;
 
   /** Restricted — only applied when caller may view/edit deposit */
   depositAmount?: number | null;
+  /** QuickBooks invoice number — applied when caller may view/edit deposit */
+  depositNumber?: string | null;
+  /** QuickBooks payment/invoice URL — applied when caller may view/edit deposit */
+  depositPaymentUrl?: string | null;
 
-  participationListUrl?: string | null;
-  participationListType?: "sheets" | "forms" | null;
 }
 
 export function emptyFoodAdditions(): FoodAdditionsIntake {

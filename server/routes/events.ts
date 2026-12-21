@@ -31,6 +31,10 @@ import {
   saveRunOfShow,
 } from "../services/events/runOfShow.js";
 import {
+  saveEventSiteVisit,
+  type EventSiteVisitPayload,
+} from "../services/events/eventSiteVisit.js";
+import {
   getBeoDocumentState,
   saveBeoDocument,
 } from "../services/events/beoDocument.js";
@@ -68,6 +72,14 @@ import {
 } from "../services/events/eventOpsSettings.js";
 import type { EventOpsFeatures } from "../services/events/eventOpsFeatures.js";
 import { getOpsPanelSideFlags } from "../services/events/opsPanelSideFlags.js";
+import {
+  createClientCommStageDraft,
+  listEventClientCommStages,
+  patchEventClientCommStage,
+  previewClientCommStage,
+  type PatchClientCommStagePayload,
+} from "../services/events/clientCommunicationStages.js";
+import { getEventsFlowBoard } from "../services/events/eventFlowBoard.js";
 
 function requireDb() {
   const db = getDb();
@@ -96,6 +108,16 @@ router.get(
     }
   }
 );
+
+/** Confirmed Event Flow board (Sheet1 dual-track list). */
+router.get("/events/flow-board", requireAuth, async (_req, res, next) => {
+  try {
+    const body = await getEventsFlowBoard();
+    res.json(body);
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.post(
   "/events/:id/generate-workflow",
@@ -357,6 +379,23 @@ router.patch(
   }
 );
 
+router.patch(
+  "/events/:id/site-visit",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const eventId = req.params.id;
+      if (!eventId) throw new AppError("eventId is required", 400);
+      const user = (req as AuthenticatedRequest).user;
+      const payload = (req.body ?? {}) as EventSiteVisitPayload;
+      const result = await saveEventSiteVisit(eventId, payload, user);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 router.get(
   "/events/:id/beo-document",
   requireAuth,
@@ -545,12 +584,14 @@ router.post(
 router.post(
   "/events/:id/attendees/import",
   requireAuth,
-  async (req, res, next) => {
+  async (req: AuthenticatedRequest, res, next) => {
     try {
       const eventId = req.params.id;
       if (!eventId) throw new AppError("eventId is required", 400);
       const rows = (req.body?.rows ?? []) as AttendeeRowInput[];
-      const result = await replaceEventAttendeesFromImport(eventId, rows);
+      const result = await replaceEventAttendeesFromImport(eventId, rows, {
+        user: req.user,
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -562,7 +603,7 @@ router.post(
   "/events/:id/attendees/import-file",
   requireAuth,
   attendeeUpload.single("file"),
-  async (req, res, next) => {
+  async (req: AuthenticatedRequest, res, next) => {
     try {
       const eventId = req.params.id;
       if (!eventId) throw new AppError("eventId is required", 400);
@@ -577,7 +618,9 @@ router.post(
         throw new AppError("Upload an .xlsx or .csv file", 400);
       }
       const rows = parseAttendeeSpreadsheetBuffer(file.buffer);
-      const result = await replaceEventAttendeesFromImport(eventId, rows);
+      const result = await replaceEventAttendeesFromImport(eventId, rows, {
+        user: req.user,
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -588,13 +631,15 @@ router.post(
 router.post(
   "/events/:id/attendees/import-sheet",
   requireAuth,
-  async (req, res, next) => {
+  async (req: AuthenticatedRequest, res, next) => {
     try {
       const eventId = req.params.id;
       if (!eventId) throw new AppError("eventId is required", 400);
       const url = String(req.body?.url ?? "").trim();
       if (!url) throw new AppError("url is required", 400);
-      const result = await importAttendeesFromSheetUrl(eventId, url);
+      const result = await importAttendeesFromSheetUrl(eventId, url, {
+        user: req.user,
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -669,6 +714,88 @@ router.post(
       const { createLead, ...payload } = body;
       const result = await savePostEvent(eventId, payload, user, {
         createLead: Boolean(createLead),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  "/events/:id/client-comm-stages",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const eventId = req.params.id;
+      if (!eventId) throw new AppError("eventId is required", 400);
+      const result = await listEventClientCommStages(eventId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.patch(
+  "/events/:id/client-comm-stages/:stageId",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const eventId = req.params.id;
+      const stageId = req.params.stageId;
+      if (!eventId) throw new AppError("eventId is required", 400);
+      if (!stageId) throw new AppError("stageId is required", 400);
+      const user = (req as AuthenticatedRequest).user;
+      const result = await patchEventClientCommStage(
+        eventId,
+        stageId,
+        (req.body ?? {}) as PatchClientCommStagePayload,
+        user
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  "/events/:id/client-comm-stages/:stageId/preview",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const eventId = req.params.id;
+      const stageId = req.params.stageId;
+      if (!eventId) throw new AppError("eventId is required", 400);
+      if (!stageId) throw new AppError("stageId is required", 400);
+      const result = await previewClientCommStage(eventId, stageId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  "/events/:id/client-comm-stages/:stageId/draft",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const eventId = req.params.id;
+      const stageId = req.params.stageId;
+      if (!eventId) throw new AppError("eventId is required", 400);
+      if (!stageId) throw new AppError("stageId is required", 400);
+      const user = (req as AuthenticatedRequest).user;
+      const draftBody = (req.body ?? {}) as {
+        to?: string | null;
+        subject?: string | null;
+        body?: string | null;
+      };
+      const result = await createClientCommStageDraft(eventId, stageId, user, {
+        to: draftBody.to,
+        subject: draftBody.subject,
+        body: draftBody.body,
       });
       res.json(result);
     } catch (err) {
