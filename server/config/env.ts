@@ -78,4 +78,6 @@ export const env = {
   },
   /** Alert when daily LLM intake email count exceeds threshold. */
   debugEmailAddress: () => process.env.DEBUG_EMAIL_ADDRESS?.trim() || "",
+  /** sha256 (hex) of the CDAO gateway's read-only API key. Empty disables /api/cdao/v1. */
+  cdaoApiKeyHash: () => process.env.CDAO_API_KEY_HASH?.trim().toLowerCase() || "",
 };
